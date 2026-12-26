@@ -8895,6 +8895,16 @@ class RenderTarget extends EventDispatcher {
 		 */
 		this.multiview = options.multiview;
 
+		/**
+		 * Whether a scene rendered to this target may leave out objects whose shader program is
+		 * still compiling, as {@link WebGLRenderer#asyncShaderCompile} does on the canvas. Only
+		 * for a target that is rendered to again, every frame: what is left out is not waited for.
+		 *
+		 * @type {boolean}
+		 * @default false
+		 */
+		this.asyncShaderCompile = false;
+
 	}
 
 	_setTextureOptions( options = {} ) {
@@ -9056,6 +9066,8 @@ class RenderTarget extends EventDispatcher {
 		if ( source.depthTexture !== null ) this.depthTexture = source.depthTexture.clone();
 
 		this.samples = source.samples;
+
+		this.asyncShaderCompile = source.asyncShaderCompile;
 
 		return this;
 

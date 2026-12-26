@@ -8897,6 +8897,16 @@ class RenderTarget extends EventDispatcher {
 		 */
 		this.multiview = options.multiview;
 
+		/**
+		 * Whether a scene rendered to this target may leave out objects whose shader program is
+		 * still compiling, as {@link WebGLRenderer#asyncShaderCompile} does on the canvas. Only
+		 * for a target that is rendered to again, every frame: what is left out is not waited for.
+		 *
+		 * @type {boolean}
+		 * @default false
+		 */
+		this.asyncShaderCompile = false;
+
 	}
 
 	_setTextureOptions( options = {} ) {
@@ -9058,6 +9068,8 @@ class RenderTarget extends EventDispatcher {
 		if ( source.depthTexture !== null ) this.depthTexture = source.depthTexture.clone();
 
 		this.samples = source.samples;
+
+		this.asyncShaderCompile = source.asyncShaderCompile;
 
 		return this;
 
@@ -62867,7 +62879,8 @@ function WebGLInfo( gl ) {
 		calls: 0,
 		triangles: 0,
 		points: 0,
-		lines: 0
+		lines: 0,
+		deferred: 0
 	};
 
 	function update( count, mode, instanceCount ) {
@@ -62910,6 +62923,7 @@ function WebGLInfo( gl ) {
 		render.triangles = 0;
 		render.points = 0;
 		render.lines = 0;
+		render.deferred = 0;
 
 	}
 
@@ -65256,6 +65270,13 @@ function WebGLProgram( renderer, cacheKey, parameters, bindingStates ) {
 
 	function onFirstUse( self ) {
 
+		// what follows waits for the link to complete: tell how long, and whether there was a wait at all
+
+		const onProgramFirstUse = renderer.debug.onProgramFirstUse;
+		const tell = typeof onProgramFirstUse === 'function';
+		const ready = tell && self.isReady();
+		const start = tell ? performance.now() : 0;
+
 		// check for link errors
 		if ( renderer.debug.checkShaderErrors ) {
 
@@ -65347,6 +65368,8 @@ function WebGLProgram( renderer, cacheKey, parameters, bindingStates ) {
 		cachedUniforms = new WebGLUniforms( gl, program );
 		cachedAttributes = fetchAttributeLocations( gl, program );
 
+		if ( tell ) onProgramFirstUse( self, { ready, time: performance.now() - start } );
+
 	}
 
 	// set up caching for uniform locations
@@ -65418,6 +65441,7 @@ function WebGLProgram( renderer, cacheKey, parameters, bindingStates ) {
 	this.id = programIdCount ++;
 	this.cacheKey = cacheKey;
 	this.usedTimes = 1;
+	this.compilingFrame = -1; // the render in which the renderer last found this program still compiling
 	this.program = program;
 	this.vertexShader = glVertexShader;
 	this.fragmentShader = glFragmentShader;
@@ -73753,6 +73777,14 @@ class WebGLRenderer {
 		 * can be used for custom error reporting. The callback receives the WebGL context, an instance
 		 * of WebGLProgram as well two instances of WebGLShader representing the vertex and fragment shader.
 		 * Assigning a custom function disables the default error reporting.
+		 * - `onProgramCreated(program, info)`: A callback function that is called when a shader program
+		 * is compiled, which is when no program compiled before fits what is about to be drawn. `info`
+		 * tells what asked for it: `material`, `object`, `renderTarget`, the `parameters` the program is
+		 * made from, and the `time` in milliseconds it took to make.
+		 * - `onProgramFirstUse(program, info)`: A callback function that is called when a shader program
+		 * is used for the first time, which is where rendering waits for a program that is still compiling.
+		 * `info` holds whether the program was `ready` beforehand (always `true` without
+		 * `KHR_parallel_shader_compile`) and the `time` in milliseconds the first use took.
 		 *
 		 * @type {Object}
 		 */
@@ -73767,8 +73799,34 @@ class WebGLRenderer {
 			 * Callback for custom error reporting.
 			 * @type {?Function}
 			 */
-			onShaderError: null
+			onShaderError: null,
+			/**
+			 * Callback for when a shader program is compiled.
+			 * @type {?Function}
+			 */
+			onProgramCreated: null,
+			/**
+			 * Callback for when a shader program is used for the first time.
+			 * @type {?Function}
+			 */
+			onProgramFirstUse: null
 		};
+
+		/**
+		 * Whether objects whose shader program is still compiling are left out of a frame, rather
+		 * than waited for. They are drawn once their program is ready, which
+		 * {@link WebGLRenderer#info} counts in `render.deferred`. This needs the `KHR_parallel_shader_compile`
+		 * WebGL extension: without it programs are waited for.
+		 *
+		 * Only what is drawn again can be left out. So this holds for scenes rendered to the canvas
+		 * or to an XR session, and to render targets that allow it with
+		 * {@link RenderTarget#asyncShaderCompile}. Any other render, and a shadow map updated by hand,
+		 * waits for its programs.
+		 *
+		 * @type {boolean}
+		 * @default true
+		 */
+		this.asyncShaderCompile = true;
 
 		// clearing
 
@@ -73928,6 +73986,9 @@ class WebGLRenderer {
 		const _emptyScene = { background: null, fog: null, environment: null, overrideMaterial: null, isScene: true };
 
 		let _renderBackground = false;
+
+		// whether the current render may leave out what is still compiling
+		let _deferPrograms = false;
 
 		function getTargetPixelRatio() {
 
@@ -74706,6 +74767,15 @@ class WebGLRenderer {
 
 			const program = setProgram( camera, scene, geometry, material, object );
 
+			if ( program === null ) {
+
+				// still compiling: left out of this render
+
+				info.render.deferred ++;
+				return;
+
+			}
+
 			state.setMaterial( material, frontFaceCW );
 
 			//
@@ -75172,6 +75242,12 @@ class WebGLRenderer {
 
 			renderListStack.push( currentRenderList );
 
+			// Only what is drawn again may be left out while it compiles: a scene, on the canvas or where the target allows.
+
+			const deferProgramsBefore = _deferPrograms;
+			const deferPrograms = this.asyncShaderCompile === true && scene.isScene === true &&
+				( _currentRenderTarget === null || _currentRenderTarget.isXRRenderTarget === true || _currentRenderTarget.asyncShaderCompile === true );
+
 			if ( xr.enabled === true && xr.isPresenting === true ) {
 
 				const depthSensingMesh = _this.xr.getDepthSensingMesh();
@@ -75209,13 +75285,31 @@ class WebGLRenderer {
 
 			const shadowsArray = currentRenderState.state.shadowsArray;
 
+			// a shadow map updated by hand may not be drawn again
+
+			_deferPrograms = deferPrograms && shadowMap.autoUpdate === true;
+
+			const deferredBefore = this.info.render.deferred;
+
 			shadowMap.render( shadowsArray, scene, camera );
+
+			const deferredInShadows = this.info.render.deferred - deferredBefore;
+
+			_deferPrograms = deferPrograms;
 
 			if ( _clippingEnabled === true ) clipping.endShadows();
 
 			//
 
-			if ( this.info.autoReset === true ) this.info.reset();
+			if ( this.info.autoReset === true ) {
+
+				this.info.reset();
+
+				// the shadow pass is part of this render
+
+				this.info.render.deferred = deferredInShadows;
+
+			}
 
 			// render scene
 
@@ -75309,6 +75403,8 @@ class WebGLRenderer {
 				currentRenderList = null;
 
 			}
+
+			_deferPrograms = deferProgramsBefore;
 
 		};
 
@@ -75691,10 +75787,21 @@ class WebGLRenderer {
 
 				material.onBeforeCompile( parameters, _this );
 
+				const onProgramCreated = _this.debug.onProgramCreated;
+				const start = ( typeof onProgramCreated === 'function' ) ? performance.now() : 0;
+
 				program = programCache.acquireProgram( parameters, programCacheKey );
 				programs.set( programCacheKey, program );
 
 				materialProperties.uniforms = parameters.uniforms;
+
+				// used once: no program compiled before fits, this one has just been made
+
+				if ( typeof onProgramCreated === 'function' && program.usedTimes === 1 ) {
+
+					onProgramCreated( program, { material, object, renderTarget: _currentRenderTarget, parameters, time: performance.now() - start } );
+
+				}
 
 			}
 
@@ -75745,6 +75852,22 @@ class WebGLRenderer {
 			materialProperties.uniformsList = null;
 
 			return program;
+
+		}
+
+		// Whether a program is still compiling, asked of the driver once a render.
+
+		function isCompiling( program ) {
+
+			const frame = info.render.frame;
+
+			if ( program.compilingFrame === frame ) return true;
+
+			if ( program.isReady() === true ) return false;
+
+			program.compilingFrame = frame;
+
+			return true;
 
 		}
 
@@ -75957,6 +76080,8 @@ class WebGLRenderer {
 				program = getProgram( material, scene, object );
 
 			}
+
+			if ( _deferPrograms === true && isCompiling( program ) ) return null;
 
 			let refreshProgram = false;
 			let refreshMaterial = false;
