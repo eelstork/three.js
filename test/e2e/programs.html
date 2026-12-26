@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8">
+		<title>three.js e2e - shader programs</title>
+		<script type="importmap">
+			{
+				"imports": {
+					"three": "../../build/three.module.js",
+					"three/addons/": "../../examples/jsm/"
+				}
+			}
+		</script>
+	</head>
+	<body>
+		<script type="module">
+
+			// Shader programs on a real driver: what the renderer tells of them, and that a scene
+			// whose programs are still compiling is left out, then drawn. Run by programs.js.
+
+			import * as THREE from 'three';
+
+			import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+			import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+			import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+			const COMPLETION_STATUS_KHR = 0x91B1;
+
+			const SIZE = 64;
+			const BACKGROUND = [ 0, 0, 255 ];
+			const BOX = [ 0, 255, 0 ];
+
+			const WAITS = [ 'getProgramInfoLog', 'getActiveUniform', 'getUniformLocation', 'getActiveAttrib', 'getAttribLocation' ];
+
+			// The context, as KHR_parallel_shader_compile makes it: programs report themselves
+			// incomplete until finish() is called. For a browser that compiles nothing in the background.
+
+			function parallel( gl ) {
+
+				const compiling = new Set();
+				const bound = {};
+
+				const driver = { gl: null, waits: 0, finish: () => compiling.clear() };
+
+				const own = {
+
+					getExtension: ( name ) => name === 'KHR_parallel_shader_compile' ? {} : gl.getExtension( name ),
+
+					linkProgram: ( program ) => {
+
+						compiling.add( program );
+						gl.linkProgram( program );
+
+					},
+
+					getProgramParameter: ( program, name ) => {
+
+						if ( name === COMPLETION_STATUS_KHR ) return ! compiling.has( program );
+
+						if ( compiling.has( program ) ) driver.waits ++;
+
+						return gl.getProgramParameter( program, name );
+
+					}
+
+				};
+
+				for ( const name of WAITS ) {
+
+					own[ name ] = ( program, ...args ) => {
+
+						if ( compiling.has( program ) ) driver.waits ++;
+
+						return gl[ name ]( program, ...args );
+
+					};
+
+				}
+
+				driver.gl = new Proxy( gl, {
+
+					get( target, name ) {
+
+						if ( name in own ) return own[ name ];
+
+						const value = target[ name ];
+
+						if ( typeof value !== 'function' ) return value;
+
+						return bound[ name ] || ( bound[ name ] = value.bind( target ) );
+
+					}
+
+				} );
+
+				return driver;
+
+			}
+
+			// A green box in front of a lit floor it casts a shadow on, over blue.
+
+			function stage( { composed, simulated } ) {
+
+				const canvas = document.createElement( 'canvas' );
+				canvas.width = canvas.height = SIZE;
+
+				const gl = canvas.getContext( 'webgl2', { antialias: false } );
+				const driver = simulated ? parallel( gl ) : null;
+
+				const renderer = new THREE.WebGLRenderer( { canvas, context: driver ? driver.gl : gl } );
+				renderer.setClearColor( 0x0000ff );
+				renderer.shadowMap.enabled = true;
+
+				const created = [], used = [];
+				renderer.debug.onProgramCreated = ( program, info ) => created.push( { program, info } );
+				renderer.debug.onProgramFirstUse = ( program, info ) => used.push( { program, info } );
+
+				const scene = new THREE.Scene();
+
+				const camera = new THREE.PerspectiveCamera( 50, 1, 0.1, 100 );
+				camera.position.set( 0, 0, 5 );
+
+				const box = new THREE.Mesh( new THREE.BoxGeometry( 2, 2, 2 ), new THREE.MeshBasicMaterial( { color: 0x00ff00 } ) );
+				box.castShadow = true;
+				scene.add( box );
+
+				const floor = new THREE.Mesh( new THREE.PlaneGeometry( 20, 20 ), new THREE.MeshLambertMaterial() );
+				floor.position.z = - 4;
+				floor.receiveShadow = true;
+				scene.add( floor );
+
+				const light = new THREE.DirectionalLight();
+				light.position.set( 1, 1, 5 );
+				light.castShadow = true;
+				scene.add( light );
+
+				let composer = null;
+
+				if ( composed ) {
+
+					// a composer renders more than once a frame: the counts of a frame are reset by hand
+					renderer.info.autoReset = false;
+
+					composer = new EffectComposer( renderer );
+					composer.addPass( new RenderPass( scene, camera ) );
+					composer.addPass( new OutputPass() );
+
+				}
+
+				// draws a frame, and tells the colour at its centre
+
+				function frame() {
+
+					if ( composer !== null ) {
+
+						renderer.info.reset();
+						composer.render();
+
+					} else {
+
+						renderer.render( scene, camera );
+
+					}
+
+					const pixel = new Uint8Array( 4 );
+					gl.readPixels( SIZE / 2, SIZE / 2, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel );
+
+					return Array.from( pixel.subarray( 0, 3 ) );
+
+				}
+
+				return { gl, driver, renderer, box, created, used, frame };
+
+			}
+
+			const results = [];
+
+			function check( name, actual, expected ) {
+
+				const a = JSON.stringify( actual ), e = JSON.stringify( expected );
+
+				results.push( { name, ok: a === e, detail: a === e ? '' : `${ a }, not ${ e }` } );
+
+			}
+
+			// what every scenario ends with: the box is there, every program was told of, the driver has no complaint
+
+			function settled( name, s, centre ) {
+
+				check( `${ name }: the box is drawn`, centre, BOX );
+				check( `${ name }: nothing is left out`, s.renderer.info.render.deferred, 0 );
+				check( `${ name }: every program is told of when made`, s.created.length, s.renderer.info.programs.length );
+				check( `${ name }: every program is told of when first used`, s.used.length, s.created.length );
+				check( `${ name }: the box's program names the box`, s.created.some( ( { info } ) => info.object === s.box && info.material === s.box.material ), true );
+				check( `${ name }: the driver has no error`, s.gl.getError(), s.gl.NO_ERROR );
+
+			}
+
+			// The browser as it is: with background compiling or without, the scene gets drawn.
+
+			async function asIs( name, composed ) {
+
+				const s = stage( { composed, simulated: false } );
+
+				let centre = s.frame();
+
+				for ( let i = 0; i < 600 && s.renderer.info.render.deferred > 0; i ++ ) {
+
+					await new Promise( ( resolve ) => setTimeout( resolve, 10 ) );
+					centre = s.frame();
+
+				}
+
+				settled( name, s, centre );
+
+			}
+
+			// Programs that compile in the background: the scene is left out, then drawn.
+
+			function compiling( name, composed ) {
+
+				const s = stage( { composed, simulated: true } );
+
+				check( `${ name }: the box is left out while it compiles`, s.frame(), BACKGROUND );
+				check( `${ name }: what is left out is counted`, s.renderer.info.render.deferred > 0, true );
+
+				// the passes of a composer are not part of a scene: those are waited for
+				if ( composed === false ) check( `${ name }: nothing is waited for`, s.driver.waits, 0 );
+
+				check( `${ name }: still left out`, s.frame(), BACKGROUND );
+
+				s.driver.finish();
+
+				settled( name, s, s.frame() );
+
+			}
+
+			async function run() {
+
+				try {
+
+					await asIs( 'canvas', false );
+					await asIs( 'composer', true );
+
+					compiling( 'canvas, compiling', false );
+					compiling( 'composer, compiling', true );
+
+				} catch ( error ) {
+
+					results.push( { name: 'runs', ok: false, detail: String( error.stack || error ) } );
+
+				}
+
+				window.results = results;
+
+			}
+
+			run();
+
+		</script>
+	</body>
+</html>

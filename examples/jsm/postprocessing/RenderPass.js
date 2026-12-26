@@ -143,7 +143,9 @@ class RenderPass extends Pass {
 
 		}
 
-		renderer.setRenderTarget( this.renderToScreen ? null : readBuffer );
+		const renderTarget = this.renderToScreen ? null : readBuffer;
+
+		renderer.setRenderTarget( renderTarget );
 
 		if ( this.clear === true ) {
 
@@ -152,7 +154,21 @@ class RenderPass extends Pass {
 
 		}
 
+		// The scene is rendered again each frame: as on the canvas, what is still compiling may be left out.
+		// Only for this render: the passes that follow draw to the same buffer.
+
+		let asyncShaderCompile;
+
+		if ( renderTarget !== null ) {
+
+			asyncShaderCompile = renderTarget.asyncShaderCompile;
+			renderTarget.asyncShaderCompile = true;
+
+		}
+
 		renderer.render( this.scene, this.camera );
+
+		if ( renderTarget !== null ) renderTarget.asyncShaderCompile = asyncShaderCompile;
 
 		// restore
 

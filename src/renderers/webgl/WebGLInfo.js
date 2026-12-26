@@ -10,7 +10,8 @@ function WebGLInfo( gl ) {
 		calls: 0,
 		triangles: 0,
 		points: 0,
-		lines: 0
+		lines: 0,
+		deferred: 0
 	};
 
 	function update( count, mode, instanceCount ) {
@@ -53,6 +54,7 @@ function WebGLInfo( gl ) {
 		render.triangles = 0;
 		render.points = 0;
 		render.lines = 0;
+		render.deferred = 0;
 
 	}
 

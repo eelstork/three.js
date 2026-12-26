@@ -917,6 +917,13 @@ function WebGLProgram( renderer, cacheKey, parameters, bindingStates ) {
 
 	function onFirstUse( self ) {
 
+		// what follows waits for the link to complete: tell how long, and whether there was a wait at all
+
+		const onProgramFirstUse = renderer.debug.onProgramFirstUse;
+		const tell = typeof onProgramFirstUse === 'function';
+		const ready = tell && self.isReady();
+		const start = tell ? performance.now() : 0;
+
 		// check for link errors
 		if ( renderer.debug.checkShaderErrors ) {
 
@@ -1008,6 +1015,8 @@ function WebGLProgram( renderer, cacheKey, parameters, bindingStates ) {
 		cachedUniforms = new WebGLUniforms( gl, program );
 		cachedAttributes = fetchAttributeLocations( gl, program );
 
+		if ( tell ) onProgramFirstUse( self, { ready, time: performance.now() - start } );
+
 	}
 
 	// set up caching for uniform locations
@@ -1079,6 +1088,7 @@ function WebGLProgram( renderer, cacheKey, parameters, bindingStates ) {
 	this.id = programIdCount ++;
 	this.cacheKey = cacheKey;
 	this.usedTimes = 1;
+	this.compilingFrame = - 1; // the render in which the renderer last found this program still compiling
 	this.program = program;
 	this.vertexShader = glVertexShader;
 	this.fragmentShader = glFragmentShader;
