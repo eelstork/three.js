@@ -89,6 +89,15 @@
 
 						return bound[ name ] || ( bound[ name ] = value.bind( target ) );
 
+					},
+
+					// what is set is set on the context itself: its own setters refuse any other
+
+					set( target, name, value ) {
+
+						target[ name ] = value;
+						return true;
+
 					}
 
 				} );

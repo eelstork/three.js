@@ -4,7 +4,7 @@ import { BoxGeometry, Mesh, MeshBasicMaterial, PerspectiveCamera, Scene, WebGLRe
 
 import { RenderPass } from '../../../../examples/jsm/postprocessing/RenderPass.js';
 
-import { createWebGLStub } from '../../utils/webgl-stub.js';
+import { createWebGLStub } from '../../../../examples/jsm/utils/WebGLStub.js';
 
 export default QUnit.module( 'Addons', () => {
 

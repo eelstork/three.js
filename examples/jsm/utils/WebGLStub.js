@@ -1,4 +1,4 @@
-import { WebGLConstants } from './webgl-constants.js';
+import { WebGLConstants } from './WebGLConstants.js';
 
 // From https://www.khronos.org/registry/webgl/extensions/KHR_parallel_shader_compile/
 const COMPLETION_STATUS_KHR = 0x91B1;
@@ -11,8 +11,10 @@ const DRAWS = [ 'drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElemen
 
 /**
  * A WebGL2 context that draws nothing and records what it is asked, to run WebGLRenderer
- * without a browser. Programs link at once unless `parallel` is set: then they report
- * themselves incomplete until `finishPrograms()` is called, as with KHR_parallel_shader_compile.
+ * without a browser: in a test, pass it as the renderer's `context`, or have a canvas's
+ * `getContext()` return it. What a scene compiles and draws can then be checked in Node.js.
+ * Programs link at once unless `parallel` is set: then they report themselves incomplete
+ * until `finishPrograms()` is called, as with KHR_parallel_shader_compile.
  *
  * @param {Object} [options]
  * @param {boolean} [options.parallel=true] - Whether KHR_parallel_shader_compile is offered.

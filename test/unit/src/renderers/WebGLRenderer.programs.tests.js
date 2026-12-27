@@ -13,7 +13,7 @@ import { DirectionalLight } from '../../../../src/lights/DirectionalLight.js';
 
 import { SRGBColorSpace } from '../../../../src/constants.js';
 
-import { createWebGLStub } from '../../utils/webgl-stub.js';
+import { createWebGLStub } from '../../../../examples/jsm/utils/WebGLStub.js';
 
 // A renderer on a context that draws nothing, with a scene of one mesh.
 function stage( options ) {
