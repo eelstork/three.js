@@ -164,4 +164,77 @@ function createWebGLStub( { parallel = true } = {} ) {
 
 }
 
-export { createWebGLStub };
+// Whatever is asked of it is there, and does nothing. `told`: what it answers with something.
+function inert( told = {} ) {
+
+	const it = new Proxy( function () {}, {
+		get: ( target, name ) => name in told ? told[ name ] : name === 'then' ? undefined : it,
+		set: () => true,
+		apply: () => it,
+		construct: () => it
+	} );
+
+	return it;
+
+}
+
+// A canvas's 2D context: what is measured or read back has a size, the rest is nothing.
+function paint() {
+
+	const pixels = ( width, height ) => ( { width, height, data: new Uint8ClampedArray( width * height * 4 ) } );
+
+	return inert( {
+		measureText: () => ( { width: 10 } ),
+		createImageData: ( width, height ) => pixels( width, height ),
+		getImageData: ( x, y, width, height ) => pixels( width, height )
+	} );
+
+}
+
+/**
+ * Makes a page that can draw nothing, as a unit test has it (jsdom), one an application can
+ * start on: every canvas gives the stub for `webgl2` and a context that paints nothing for
+ * `2d`; if the page has no sound or no fonts, it gets a sound that is silent and fonts that are
+ * all there.
+ *
+ * @param {Object} stub - What `createWebGLStub()` returned.
+ * @param {Object} [scope=globalThis] - The page.
+ * @return {Function} Puts the page back as it was.
+ */
+function stubPage( stub, scope = globalThis ) {
+
+	const canvas = scope.HTMLCanvasElement.prototype;
+	const getContext = canvas.getContext;
+
+	canvas.getContext = ( kind ) => kind === 'webgl2' ? stub.gl : kind === '2d' ? paint() : null;
+
+	const silent = scope.AudioContext === undefined;
+
+	if ( silent ) {
+
+		scope.AudioContext = inert( {
+			currentTime: 0,
+			sampleRate: 44100,
+			state: 'running',
+			resume: async () => undefined,
+			createBuffer: ( channels, length ) => inert( { length, getChannelData: () => new Float32Array( length ) } )
+		} );
+
+	}
+
+	const fontless = scope.document.fonts === undefined;
+
+	if ( fontless ) scope.document.fonts = { check: () => true, load: async () => [], ready: Promise.resolve() };
+
+	return () => {
+
+		canvas.getContext = getContext;
+
+		if ( silent ) delete scope.AudioContext;
+		if ( fontless ) delete scope.document.fonts;
+
+	};
+
+}
+
+export { createWebGLStub, stubPage };

@@ -11,7 +11,7 @@ import { MeshLambertMaterial } from '../../../../src/materials/MeshLambertMateri
 import { MeshNormalMaterial } from '../../../../src/materials/MeshNormalMaterial.js';
 import { DirectionalLight } from '../../../../src/lights/DirectionalLight.js';
 
-import { SRGBColorSpace } from '../../../../src/constants.js';
+import { DoubleSide, SRGBColorSpace } from '../../../../src/constants.js';
 
 import { createWebGLStub } from '../../../../examples/jsm/utils/WebGLStub.js';
 
@@ -181,6 +181,62 @@ export default QUnit.module( 'Renderers', () => {
 
 				assert.strictEqual( readyEvents.length, 1 );
 				assert.strictEqual( readyEvents[ 0 ].info.ready, true, 'used once compiled' );
+
+			} );
+
+		} );
+
+		QUnit.module( 'compileAsync', () => {
+
+			QUnit.test( 'is done once each program has been used a first time: drawing waits for nothing', async ( assert ) => {
+
+				const { stub, renderer, scene, camera } = stage();
+				const used = record( renderer, 'onProgramFirstUse' );
+
+				const done = renderer.compileAsync( scene, camera );
+
+				assert.strictEqual( used.length, 0, 'still compiling' );
+				assert.strictEqual( stub.blocking(), 0 );
+
+				stub.finishPrograms();
+				await done;
+
+				assert.strictEqual( used.length, 1, 'used once compiled' );
+				assert.strictEqual( used[ 0 ].info.ready, true );
+
+				const waited = stub.blocking();
+
+				renderer.render( scene, camera );
+
+				assert.strictEqual( used.length, 1, 'not for the first time when drawn' );
+				assert.strictEqual( stub.blocking(), waited, 'which waits for nothing' );
+				assert.strictEqual( stub.draws(), 1 );
+
+			} );
+
+			QUnit.test( 'without KHR_parallel_shader_compile too', async ( assert ) => {
+
+				const { renderer, scene, camera } = stage( { parallel: false } );
+				const used = record( renderer, 'onProgramFirstUse' );
+
+				await renderer.compileAsync( scene, camera );
+
+				assert.strictEqual( used.length, 1 );
+
+			} );
+
+			QUnit.test( 'for every program of a material: both sides of one drawn in two passes', async ( assert ) => {
+
+				const { renderer, scene, camera, mesh } = stage( { parallel: false } );
+				const used = record( renderer, 'onProgramFirstUse' );
+
+				mesh.material.transparent = true;
+				mesh.material.side = DoubleSide;
+
+				await renderer.compileAsync( scene, camera );
+
+				assert.strictEqual( renderer.info.programs.length, 2 );
+				assert.strictEqual( used.length, 2 );
 
 			} );
 

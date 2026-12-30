@@ -23,6 +23,7 @@
 			import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 			import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 			import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+			import { ProgramWatch } from 'three/addons/utils/ProgramWatch.js';
 
 			const COMPLETION_STATUS_KHR = 0x91B1;
 
@@ -178,7 +179,7 @@
 
 				}
 
-				return { gl, driver, renderer, box, created, used, frame };
+				return { gl, driver, renderer, scene, box, created, used, frame };
 
 			}
 
@@ -244,6 +245,81 @@
 
 			}
 
+			const nextFrame = () => new Promise( ( resolve ) => requestAnimationFrame( resolve ) );
+
+			// A watch on the renderer: what is compiled once it is no longer allowed is told of, a frame that
+			// comes late is kept, where it ran is known, and a strict one breaks the run.
+
+			async function watching( name ) {
+
+				const s = stage( { composed: false, simulated: false } );
+				const watch = new ProgramWatch( s.renderer ).start();
+
+				watch.phase = 'loading';
+				s.frame();
+
+				for ( let i = 0; i < 3; i ++ ) await nextFrame();
+
+				watch.phase = 'play';
+				watch.allowed = false;
+				s.frame();
+
+				check( `${ name }: what was compiled as it loaded is no violation`, watch.violations.length, 0 );
+
+				const late = new THREE.Mesh( new THREE.BoxGeometry(), new THREE.MeshNormalMaterial( { name: 'late' } ) );
+				s.scene.add( late );
+				s.frame();
+
+				check( `${ name }: a program compiled in play is one`, watch.violations.map( ( v ) => v.kind ), [ 'compiled' ] );
+				check( `${ name }: which says where and what for`, /\(phase "play"\)[^]*MeshNormalMaterial "late"/.test( watch.violations[ 0 ].message ), true );
+
+				// the page is held up for a while: the frame after comes late
+
+				await nextFrame();
+				for ( const until = performance.now() + 120; performance.now() < until; );
+				await nextFrame();
+				await nextFrame();
+
+				const report = watch.report();
+
+				check( `${ name }: frames are timed`, report.totals.frames > 3, true );
+				check( `${ name }: a frame that comes late is kept`, report.totals.hitches >= 1 && report.hitches.some( ( h ) => h.phase === 'play' && h.time >= 100 ), true );
+				check( `${ name }: where it ran is known`, report.environment.gpu !== 'unknown' && report.environment.gpu.length > 0 && report.environment.userAgent.length > 0, true );
+				check( `${ name }: the report is plain data`, JSON.parse( JSON.stringify( report ) ).totals.programs, watch.programs.length );
+
+				watch.dispose();
+
+				// strict: the run breaks where it compiles, and the renderer draws on once what was wrong is gone
+
+				const strict = new ProgramWatch( s.renderer, { strict: true } );
+				strict.phase = 'play';
+				strict.allowed = false;
+
+				const worse = new THREE.Mesh( new THREE.BoxGeometry(), new THREE.MeshPhongMaterial() );
+				s.scene.add( worse );
+
+				let thrown = '';
+
+				try {
+
+					s.frame();
+
+				} catch ( error ) {
+
+					thrown = error.message;
+
+				}
+
+				check( `${ name }: a strict one breaks the run`, /shader program compiled while not allowed \(phase "play"\)/.test( thrown ), true );
+
+				s.scene.remove( worse );
+				strict.dispose();
+
+				check( `${ name }: after which the renderer draws on`, s.frame(), BOX );
+				check( `${ name }: the driver has no error`, s.gl.getError(), s.gl.NO_ERROR );
+
+			}
+
 			async function run() {
 
 				try {
@@ -253,6 +329,8 @@
 
 					compiling( 'canvas, compiling', false );
 					compiling( 'composer, compiling', true );
+
+					await watching( 'watch' );
 
 				} catch ( error ) {
 
