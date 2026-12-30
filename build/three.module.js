@@ -16301,7 +16301,9 @@ class WebGLRenderer {
 		 * @param {Object3D} scene - The scene or another type of 3D object to precompile.
 		 * @param {Camera} camera - The camera.
 		 * @param {?Scene} [targetScene=null] - The target scene.
-		 * @return {Promise} A Promise that resolves when the given scene can be rendered without unnecessary stalling due to shader compilation.
+		 * @return {Promise} A Promise that resolves when the given scene can be rendered without unnecessary stalling due to shader compilation:
+		 * each program is compiled, and has been used a first time. Without the extension that first use waits for the program, so the wait
+		 * is had here, not in the frame that first draws with it.
 		 */
 		this.compileAsync = function ( scene, camera, targetScene = null ) {
 
@@ -16316,12 +16318,30 @@ class WebGLRenderer {
 
 					materials.forEach( function ( material ) {
 
-						const materialProperties = properties.get( material );
-						const program = materialProperties.currentProgram;
+						// every program of the material: one drawn in two passes has one for each side
 
-						if ( program.isReady() ) {
+						const programs = properties.get( material ).programs;
 
-							// remove any programs that report they're ready to use from the list
+						let ready = true;
+
+						programs.forEach( function ( program ) {
+
+							if ( program.isReady() === false ) ready = false;
+
+						} );
+
+						if ( ready === true ) {
+
+							// Use them a first time now: that is where a program is checked and looked into,
+							// which is then no longer left to the frame that first draws with it.
+
+							programs.forEach( function ( program ) {
+
+								program.getUniforms();
+
+							} );
+
+							// remove any materials whose programs are ready to use from the list
 							materials.delete( material );
 
 						}
